@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>DentaResist Chip Animation</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body {
+  background:#0d1117;
+  font-family: 'Courier New', monospace;
+  color:#c0d8e8;
+  display:flex; flex-direction:column; align-items:center;
+  padding:18px 10px; min-height:100vh;
+}
+h1 { font-size:0.9rem; color:#38c8f0; letter-spacing:4px; text-transform:uppercase; text-align:center; margin-bottom:3px; }
+.sub { font-size:0.65rem; color:#2a5a6a; letter-spacing:2px; text-transform:uppercase; text-align:center; margin-bottom:14px; }
+.ctrl { display:flex; gap:10px; flex-wrap:wrap; justify-content:center; align-items:center; margin-bottom:14px; }
+.btn { padding:7px 20px; border-radius:7px; border:1.5px solid #1e3a4a; background:transparent; color:#4a7a8a; font-family:'Courier New',monospace; font-size:0.65rem; letter-spacing:1px; cursor:pointer; text-transform:uppercase; transition:all 0.2s; }
+.btn.on { border-color:#38c8f0; color:#38c8f0; background:#0d2030; }
+.spd { display:flex; align-items:center; gap:8px; font-size:0.65rem; color:#2a5a6a; }
+input[type=range]{ accent-color:#38c8f0; width:80px; cursor:pointer; }
+.wrap { background:#111820; border:1.5px solid #1a2a3a; border-radius:14px; padding:18px 16px 12px; width:100%; max-width:920px; box-shadow:0 0 40px #050a12; }
+canvas { display:block; width:100%; height:auto; border-radius:6px; background:#111820; }
+.cards { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+.card { flex:1; min-width:140px; background:#0b1520; border:1px solid #1a2a3a; border-radius:8px; padding:9px 12px; font-size:0.7rem; color:#6a9aaa; line-height:1.6; }
+.card b { color:#38c8f0; font-size:0.6rem; letter-spacing:2px; display:block; border-bottom:1px solid #1a2a3a; padding-bottom:3px; margin-bottom:6px; }
+.dot-row { display:flex; align-items:center; gap:7px; margin-bottom:4px; }
+.dot { width:10px; height:10px; border-radius:50%; flex-shrink:0; }
+#pill { display:inline-block; margin-top:6px; padding:3px 10px; border-radius:20px; font-size:0.68rem; font-weight:700; }
+</style>
+</head>
+<body>
+<h1>DentaResist &mdash; Microfluidic Chip</h1>
+<div class="sub">Amoxicillin Resistance &bull; Beta-Lactamase + Nitrocefin &bull; Saliva Sample</div>
+<div class="ctrl">
+  <button class="btn on" id="br" onclick="setMode('r')">&#9888; Resistant Patient</button>
+  <button class="btn"    id="bs" onclick="setMode('s')">&#10003; Sensitive Patient</button>
+  <div class="spd">Speed: <input type="range" min="0.3" max="3" step="0.1" value="1" oninput="spd=+this.value"></div>
+</div>
+<div class="wrap">
+  <canvas id="cv"></canvas>
+  <div class="cards">
+    <div class="card">
+      <b>INLETS (LEFT)</b>
+      <div class="dot-row"><div class="dot" style="background:#f5c418;border:1px solid #c8a010"></div>Saliva + Nitrocefin (yellow)</div>
+      <div class="dot-row"><div class="dot" style="background:rgba(200,230,255,0.6);border:1px solid #7aaccc"></div>Oil &mdash; FC-40 (top)</div>
+      <div class="dot-row"><div class="dot" style="background:rgba(200,230,255,0.6);border:1px solid #7aaccc"></div>Oil &mdash; FC-40 (bottom)</div>
+    </div>
+    <div class="card">
+      <b>MECHANISM</b>
+      Oil shear pinches saliva into <strong style="color:#b8d8ec">picoliter droplets</strong> at T-junction. Each droplet = sealed microreactor. Beta-lactamase reacts with nitrocefin through the serpentine channel.
+    </div>
+    <div class="card">
+      <b>LIVE RESULT</b>
+      <div id="rtxt">Beta-lactamase detected.<br>Droplets turn <strong style="color:#e83030">RED</strong>.</div>
+      <div id="pill" style="background:#1a0505;color:#e83030;border:1px solid #e83030">&#9888; RESISTANT</div>
+    </div>
+    <div class="card">
+      <b>SPECS</b>
+      Channel: ~200 &micro;m<br>Droplet: ~12 &micro;m<br>Volume: ~1 pL/drop<br>Result: 3&ndash;5 min
+    </div>
+  </div>
+</div>
+
+<script>
+// ══════════════════════════════════════════════════
+// CANVAS
+// ══════════════════════════════════════════════════
+const cv = document.getElementById('cv');
+const W = 920, H = 400;
+cv.width = W; cv.height = H;
+const ctx = cv.getContext('2d');
+let mode = 'r', spd = 1, tick = 0;
+
+// ══════════════════════════════════════════════════
+// GEOMETRY
+// Left zone (inlets + T-jct): x 0..220
+// Serpentine straight runs:   x 220..730
+// Right zone (outlet):        x 730..920
+// ══════════════════════════════════════════════════
+const CHIP = { x:8, y:16, w:W-16, h:H-32, r:14 };
+
+const LANES    = 5;
+const SER_TOP  = 80;
+const SER_BOT  = H - 80;                              // 320
+const LANE_GAP = (SER_BOT - SER_TOP) / (LANES - 1);  // 60
+const LANE_Y   = Array.from({length:LANES}, (_,i) => SER_TOP + i * LANE_GAP);
+// LANE_Y = [80, 140, 200, 260, 320]
+
+const SX_L = 235;   // left straight-run start/end x
+const SX_R = 730;   // right straight-run start/end x
+const BR    = LANE_GAP / 2;  // bend radius = 30 (half gap)
+
+// T-junction tip is at (SX_L, LANE_Y[0]) — the entry point of lane 0
+const TJ_TIP = { x: SX_L, y: LANE_Y[0] };
+
+// T-junction: triangle with tip pointing RIGHT into serpentine
+const TJW = 72, TJH = 90;
+const TJ_LEFT_X = TJ_TIP.x - TJW;   // x of vertical left edge of triangle
+const TJ_CY     = TJ_TIP.y;         // centre y (= LANE_Y[0])
+
+// Oil ports: top-right and bottom-right of triangle (like original chip photo)
+const PORT_OIL_T = { x: TJ_LEFT_X + TJW * 0.70, y: TJ_CY - TJH * 0.44 };
+const PORT_OIL_B = { x: TJ_LEFT_X + TJW * 0.70, y: TJ_CY + TJH * 0.44 };
+// Saliva port: far left, enters triangle horizontally at centre
+const PORT_SAL   = { x: TJ_LEFT_X - 82,          y: TJ_CY               };
+
+// Outlet is on the right — last lane (index 4) is EVEN → exits at SX_R
+// Lane 0: starts SX_L goes RIGHT → exits SX_R
+// Lane 1: starts SX_R goes LEFT  → exits SX_L
+// Lane 2: starts SX_L goes RIGHT → exits SX_R
+// Lane 3: starts SX_R goes LEFT  → exits SX_L
+// Lane 4: starts SX_L goes RIGHT → exits SX_R
+const OUTLET_X = SX_R + 80;
+const OUTLET_Y = LANE_Y[LANES - 1];  // = LANE_Y[4] = 320
+
+// ══════════════════════════════════════════════════
+// BUILD PARAMETRIC PATH (sampled at ~1.5px intervals)
+// Arc math verified:
+//   RIGHT bend: center=(SX_R, laneY+BR), arc from -π/2 to +π/2, clockwise (acw=false)
+//   LEFT  bend: center=(SX_L, laneY+BR), arc from -π/2 to +π/2, anticlockwise (acw=true)
+// ══════════════════════════════════════════════════
+function buildPath() {
+  const pts = [];
+  const S = 1.5; // sample step px
+
+  function addSeg(x0, y0, x1, y1) {
+    const len = Math.hypot(x1-x0, y1-y0);
+    const n = Math.max(2, Math.ceil(len / S));
+    for (let i = 0; i <= n; i++)
+      pts.push({ x: x0+(x1-x0)*i/n, y: y0+(y1-y0)*i/n });
+  }
+
+  function addArc(cx, cy, r, a0, a1, acw) {
+    // angular span
+    let span = acw ? (a0 - a1) : (a1 - a0);
+    if (span <= 0) span += 2 * Math.PI;
+    const arcLen = r * span;
+    const n = Math.max(6, Math.ceil(arcLen / S));
+    for (let i = 0; i <= n; i++) {
+      const a = acw ? a0 - span*(i/n) : a0 + span*(i/n);
+      pts.push({ x: cx + r*Math.cos(a), y: cy + r*Math.sin(a) });
+    }
+  }
+
+  // ── Entry straight: from left of chip into lane 0 start ──
+  // T-junction tip is AT (SX_L, LANE_Y[0]); serpentine starts here going right
+  // (The inlet drawing covers everything left of SX_L)
+
+  for (let i = 0; i < LANES; i++) {
+    const y     = LANE_Y[i];
+    const goR   = (i % 2 === 0);  // even lanes go right, odd go left
+
+    // Straight run for this lane
+    if (goR) addSeg(SX_L, y, SX_R, y);
+    else     addSeg(SX_R, y, SX_L, y);
+
+    if (i < LANES - 1) {
+      // Bend to next lane
+      const nextY  = LANE_Y[i + 1];
+      const bendCY = y + BR;  // center is BR below current lane
+
+      if (goR) {
+        // RIGHT bend: arrived at (SX_R, y), need to exit at (SX_R, nextY)
+        // Center = (SX_R, y + BR)
+        // Start angle = -π/2 (point directly above center = (SX_R, y))
+        // End   angle = +π/2 (point directly below center = (SX_R, nextY))
+        // Clockwise in screen coords = anticlockwise=false
+        addArc(SX_R, bendCY, BR, -Math.PI/2, Math.PI/2, false);
+      } else {
+        // LEFT bend: arrived at (SX_L, y), need to exit at (SX_L, nextY)
+        // Center = (SX_L, y + BR)
+        // Same start/end angles but go anticlockwise (wraps around the left side)
+        addArc(SX_L, bendCY, BR, -Math.PI/2, Math.PI/2, true);
+      }
+    }
+  }
+
+  // ── Exit straight: lane 4 ends at SX_R, route to outlet ──
+  addSeg(SX_R, OUTLET_Y, OUTLET_X, OUTLET_Y);
+
+  return pts;
+}
+
+const PATH_PTS = buildPath();
+
+// Build cumulative distance table for posAt()
+function buildSegs(pts) {
+  const S = []; let tot = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const dx = pts[i+1].x-pts[i].x, dy = pts[i+1].y-pts[i].y;
+    const len = Math.hypot(dx, dy);
+    S.push({ x0:pts[i].x, y0:pts[i].y, x1:pts[i+1].x, y1:pts[i+1].y, len, cum:tot });
+    tot += len;
+  }
+  return { S, tot };
+}
+const { S:SEGS, tot:TOT } = buildSegs(PATH_PTS);
+
+function posAt(dist) {
+  const d = ((dist % TOT) + TOT) % TOT;
+  // binary search
+  let lo = 0, hi = SEGS.length - 1;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (SEGS[m].cum + SEGS[m].len < d) lo = m + 1;
+    else hi = m;
+  }
+  const s = SEGS[lo];
+  const t = s.len > 0 ? (d - s.cum) / s.len : 0;
+  return { x: s.x0+t*(s.x1-s.x0), y: s.y0+t*(s.y1-s.y0), p: d/TOT };
+}
+
+// ══════════════════════════════════════════════════
+// COLOR
+// ══════════════════════════════════════════════════
+function dropColor(p) {
+  if (mode === 's') return { f:'#f5c418', s:'#c89a08', g:'rgba(245,196,24,0.5)' };
+  if (p < 0.20)     return { f:'#f5c418', s:'#c89a08', g:'rgba(245,196,24,0.5)' };
+  const frac = Math.min((p - 0.20) / 0.22, 1);
+  const gr = Math.round(196*(1-frac)), bl = Math.round(24*(1-frac));
+  return {
+    f: `rgb(240,${gr},${bl})`,
+    s: `rgb(200,${Math.round(gr*0.5)},0)`,
+    g: `rgba(232,${Math.round(gr*0.4)},0,0.5)`
+  };
+}
+
+// ══════════════════════════════════════════════════
+// HELPERS
+// ══════════════════════════════════════════════════
+function rr(x,y,w,h,r,fill,stroke,lw) {
+  ctx.beginPath();
+  ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y); ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+  ctx.lineTo(x+w,y+h-r); ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  ctx.lineTo(x+r,y+h); ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+  ctx.lineTo(x,y+r); ctx.quadraticCurveTo(x,y,x+r,y);
+  ctx.closePath();
+  if (fill)  { ctx.fillStyle=fill;    ctx.fill();   }
+  if (stroke){ ctx.strokeStyle=stroke; ctx.lineWidth=lw||1.5; ctx.stroke(); }
+}
+
+// ══════════════════════════════════════════════════
+// DRAW: CHIP BODY
+// ══════════════════════════════════════════════════
+function drawChipBody() {
+  ctx.save();
+  ctx.shadowColor='rgba(0,0,0,0.9)'; ctx.shadowBlur=18; ctx.shadowOffsetX=3; ctx.shadowOffsetY=5;
+  rr(CHIP.x+4,CHIP.y+6,CHIP.w,CHIP.h,CHIP.r,'#060a12');
+  ctx.restore();
+  const bg = ctx.createLinearGradient(CHIP.x,CHIP.y,CHIP.x,CHIP.y+CHIP.h);
+  bg.addColorStop(0,'#f0f8fc'); bg.addColorStop(0.4,'#e4f2f8'); bg.addColorStop(1,'#cde6f0');
+  rr(CHIP.x,CHIP.y,CHIP.w,CHIP.h,CHIP.r,null,null); ctx.fillStyle=bg; ctx.fill();
+  const shine = ctx.createLinearGradient(CHIP.x,CHIP.y,CHIP.x,CHIP.y+22);
+  shine.addColorStop(0,'rgba(255,255,255,0.7)'); shine.addColorStop(1,'rgba(255,255,255,0)');
+  rr(CHIP.x+3,CHIP.y+3,CHIP.w-6,20,8,null,null); ctx.fillStyle=shine; ctx.fill();
+  rr(CHIP.x,CHIP.y,CHIP.w,CHIP.h,CHIP.r,null,'#7aaabb',2);
+  ctx.font='500 9px Courier New,monospace'; ctx.fillStyle='rgba(60,120,145,0.45)'; ctx.textAlign='left';
+  ctx.fillText('DentaResist v1  |  PDMS  |  Amoxicillin Resistance Detection',CHIP.x+14,CHIP.y+14);
+}
+
+// ══════════════════════════════════════════════════
+// DRAW: CHANNEL STROKES
+// Uses same arc commands as buildPath for pixel-perfect alignment
+// ══════════════════════════════════════════════════
+function drawChannels() {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Draws the serpentine using canvas path commands (mirrors buildPath exactly)
+  function makeSerpPath() {
+    ctx.beginPath();
+    ctx.moveTo(SX_L, LANE_Y[0]);
+
+    for (let i = 0; i < LANES; i++) {
+      const y   = LANE_Y[i];
+      const goR = (i % 2 === 0);
+
+      if (goR) ctx.lineTo(SX_R, y);
+      else     ctx.lineTo(SX_L, y);
+
+      if (i < LANES - 1) {
+        const bendCY = y + BR;
+        if (goR) {
+          // RIGHT bend — clockwise (acw=false)
+          ctx.arc(SX_R, bendCY, BR, -Math.PI/2, Math.PI/2, false);
+        } else {
+          // LEFT bend — anticlockwise (acw=true)
+          ctx.arc(SX_L, bendCY, BR, -Math.PI/2, Math.PI/2, true);
+        }
+      }
+    }
+    // Exit to outlet
+    ctx.lineTo(OUTLET_X, OUTLET_Y);
+  }
+
+  // 3 pass: outer wall → fill → inner depth
+  makeSerpPath(); ctx.lineWidth=30; ctx.strokeStyle='#3a7090'; ctx.stroke();
+  makeSerpPath(); ctx.lineWidth=22; ctx.strokeStyle='#c8e4f0'; ctx.stroke();
+  makeSerpPath(); ctx.lineWidth=12; ctx.strokeStyle='rgba(170,215,235,0.28)'; ctx.stroke();
+
+  // ── INLET CHANNELS ──
+  function inletLine(x0,y0,x1,y1) {
+    ctx.lineCap='round';
+    ctx.lineWidth=28; ctx.strokeStyle='#3a7090';
+    ctx.beginPath(); ctx.moveTo(x0,y0); ctx.lineTo(x1,y1); ctx.stroke();
+    ctx.lineWidth=20; ctx.strokeStyle='#c8e4f0';
+    ctx.beginPath(); ctx.moveTo(x0,y0); ctx.lineTo(x1,y1); ctx.stroke();
+  }
+  // Oil top port → top-right corner of triangle (short stub upward from port)
+  inletLine(PORT_OIL_T.x, PORT_OIL_T.y - 30, PORT_OIL_T.x, PORT_OIL_T.y);
+  // Oil bottom port → bottom-right corner of triangle (short stub downward)
+  inletLine(PORT_OIL_B.x, PORT_OIL_B.y + 30, PORT_OIL_B.x, PORT_OIL_B.y);
+  // Saliva → enters triangle from far left horizontally
+  inletLine(PORT_SAL.x, PORT_SAL.y, TJ_LEFT_X, TJ_CY);
+
+  // ── T-JUNCTION TRIANGLE (tip points RIGHT into serpentine) ──
+  // Left vertical edge at TJ_LEFT_X, top corner at (TJ_LEFT_X, TJ_CY-TJH/2),
+  // bottom corner at (TJ_LEFT_X, TJ_CY+TJH/2), tip at TJ_TIP
+  ctx.beginPath();
+  ctx.moveTo(TJ_LEFT_X,    TJ_CY - TJH/2);
+  ctx.lineTo(TJ_LEFT_X,    TJ_CY + TJH/2);
+  ctx.lineTo(TJ_TIP.x,     TJ_CY);
+  ctx.closePath();
+  ctx.fillStyle='#ddf0f8'; ctx.fill();
+  ctx.strokeStyle='#3a7090'; ctx.lineWidth=2; ctx.stroke();
+  // Inner lighter fill
+  ctx.beginPath();
+  ctx.moveTo(TJ_LEFT_X+6,  TJ_CY - TJH/2 + 11);
+  ctx.lineTo(TJ_LEFT_X+6,  TJ_CY + TJH/2 - 11);
+  ctx.lineTo(TJ_TIP.x - 6, TJ_CY);
+  ctx.closePath();
+  ctx.fillStyle='#eef8fc'; ctx.fill();
+  ctx.font='700 7px Courier New,monospace'; ctx.fillStyle='#2a6a85'; ctx.textAlign='center';
+  ctx.fillText('T-JCT', TJ_LEFT_X + TJW/2, TJ_CY + 4);
+
+  ctx.restore();
+}
+
+// ══════════════════════════════════════════════════
+// DRAW: INLET PORTS
+// ══════════════════════════════════════════════════
+function drawPorts() {
+  const oilT = (tick*spd*0.013) % 1;
+  const salT = (tick*spd*0.011) % 1;
+
+  // Animated dots in inlet tubes
+  // Oil top: moves downward from port stub top into triangle corner
+  [{from:{x:PORT_OIL_T.x, y:PORT_OIL_T.y-30}, tx:PORT_OIL_T.x, ty:PORT_OIL_T.y},
+   {from:{x:PORT_OIL_B.x, y:PORT_OIL_B.y+30}, tx:PORT_OIL_B.x, ty:PORT_OIL_B.y}
+  ].forEach(({from,tx,ty},i) => {
+    const f = (oilT + i*0.5) % 1;
+    ctx.beginPath(); ctx.arc(from.x+(tx-from.x)*f, from.y+(ty-from.y)*f, 3, 0, Math.PI*2);
+    ctx.fillStyle='rgba(220,245,255,0.8)'; ctx.fill();
+    ctx.strokeStyle='rgba(90,160,200,0.5)'; ctx.lineWidth=0.8; ctx.stroke();
+  });
+  // Saliva dot moves right from PORT_SAL into triangle
+  ctx.beginPath();
+  ctx.arc(PORT_SAL.x+(TJ_LEFT_X-PORT_SAL.x)*salT, PORT_SAL.y, 3.5, 0, Math.PI*2);
+  ctx.fillStyle='#f5c418'; ctx.fill(); ctx.strokeStyle='#c89a08'; ctx.lineWidth=0.8; ctx.stroke();
+
+  // Port circles
+  [
+    {p:{x:PORT_OIL_T.x, y:PORT_OIL_T.y-30}, fill:'rgba(210,240,255,0.6)', rim:'#5a90a8', lbl:'OIL',    sub:'FC-40',       side:'up'  },
+    {p:{x:PORT_OIL_B.x, y:PORT_OIL_B.y+30}, fill:'rgba(210,240,255,0.6)', rim:'#5a90a8', lbl:'OIL',    sub:'FC-40',       side:'down'},
+    {p:PORT_SAL,                              fill:'#f5c418',               rim:'#c89a08', lbl:'SALIVA', sub:'+nitrocefin',  side:'left'},
+  ].forEach(({p,fill,rim,lbl,sub,side}) => {
+    const R = 12;
+    ctx.beginPath(); ctx.arc(p.x,p.y,R+4,0,Math.PI*2); ctx.fillStyle='#5a90a8'; ctx.fill();
+    ctx.beginPath(); ctx.arc(p.x,p.y,R,0,Math.PI*2);   ctx.fillStyle=fill; ctx.fill();
+    ctx.strokeStyle=rim; ctx.lineWidth=1.5; ctx.stroke();
+    ctx.beginPath(); ctx.arc(p.x-3,p.y-3,R*0.35,0,Math.PI*2); ctx.fillStyle='rgba(255,255,255,0.5)'; ctx.fill();
+
+    ctx.font='700 8px Courier New,monospace'; ctx.fillStyle='#1a3a50';
+    if (side==='up') {
+      ctx.textAlign='center'; ctx.fillText(lbl,p.x,p.y-R-9);
+      ctx.font='400 7px Courier New'; ctx.fillStyle='#3a6070'; ctx.fillText(sub,p.x,p.y-R-1);
+    } else if (side==='down') {
+      ctx.textAlign='center'; ctx.fillText(lbl,p.x,p.y+R+12);
+      ctx.font='400 7px Courier New'; ctx.fillStyle='#3a6070'; ctx.fillText(sub,p.x,p.y+R+21);
+    } else {
+      ctx.textAlign='right'; ctx.fillText(lbl,p.x-R-5,p.y-4);
+      ctx.font='400 7px Courier New'; ctx.fillStyle='#3a6070'; ctx.fillText(sub,p.x-R-5,p.y+6);
+    }
+  });
+}
+
+// ══════════════════════════════════════════════════
+// DRAW: DROPLETS
+// ══════════════════════════════════════════════════
+function drawDroplets() {
+  const SPACING = 34;
+  const N = Math.ceil(TOT / SPACING) + 2;
+  const off = (tick * spd * 0.85) % SPACING;
+
+  for (let i = 0; i < N; i++) {
+    const pos = posAt((i * SPACING + off) % TOT);
+    const R = 5.5;
+    const {f,s,g} = dropColor(pos.p);
+
+    // Glow
+    ctx.beginPath(); ctx.arc(pos.x,pos.y,R+5,0,Math.PI*2);
+    const gl = ctx.createRadialGradient(pos.x,pos.y,0,pos.x,pos.y,R+5);
+    gl.addColorStop(0,g); gl.addColorStop(1,'transparent');
+    ctx.fillStyle=gl; ctx.fill();
+
+    // Body
+    ctx.beginPath(); ctx.arc(pos.x,pos.y,R,0,Math.PI*2);
+    const dg = ctx.createRadialGradient(pos.x-2,pos.y-2,1,pos.x,pos.y,R);
+    dg.addColorStop(0, f==='#f5c418'?'#ffe040':f); dg.addColorStop(1,f);
+    ctx.fillStyle=dg; ctx.fill();
+    ctx.strokeStyle=s; ctx.lineWidth=1.1; ctx.stroke();
+
+    // Specular
+    ctx.beginPath(); ctx.arc(pos.x-2,pos.y-2,1.8,0,Math.PI*2);
+    ctx.fillStyle='rgba(255,255,255,0.55)'; ctx.fill();
+  }
+}
+
+// ══════════════════════════════════════════════════
+// DRAW: T-JUNCTION PULSE (droplet forming)
+// ══════════════════════════════════════════════════
+function drawTJPulse() {
+  const pulse = Math.abs(Math.sin(tick * spd * 0.055));
+  const R = 3.5 + pulse * 4;
+  ctx.beginPath(); ctx.arc(TJ_TIP.x+2, TJ_TIP.y, R, 0, Math.PI*2);
+  const dg = ctx.createRadialGradient(TJ_TIP.x,TJ_TIP.y,0,TJ_TIP.x+2,TJ_TIP.y,R);
+  dg.addColorStop(0,'#ffe868'); dg.addColorStop(1,'#f5c418');
+  ctx.fillStyle=dg; ctx.fill();
+  ctx.strokeStyle='#c89a08'; ctx.lineWidth=1; ctx.stroke();
+}
+
+// ══════════════════════════════════════════════════
+// DRAW: DETECTION / OUTLET WINDOW (right end)
+// ══════════════════════════════════════════════════
+function drawDetection() {
+  const isR = mode==='r';
+  const col = isR?'#e83030':'#f5c418';
+  const bg2 = isR?'rgba(232,48,48,0.14)':'rgba(245,196,24,0.14)';
+  const DW = { x:OUTLET_X+6, y:OUTLET_Y-32, w:58, h:64 };
+
+  ctx.shadowColor=col; ctx.shadowBlur=14;
+  rr(DW.x-2,DW.y-2,DW.w+4,DW.h+4,9,null,col,2); ctx.shadowBlur=0;
+  rr(DW.x,DW.y,DW.w,DW.h,7,bg2,col,1.5);
+  rr(DW.x+4,DW.y+4,DW.w-8,DW.h*0.36,4,col,null);
+
+  ctx.font='700 7px Courier New,monospace'; ctx.fillStyle=col; ctx.textAlign='center';
+  ctx.fillText('RESULT', DW.x+DW.w/2, DW.y+DW.h*0.62+4);
+  ctx.fillText(isR?'RED':'YELLOW', DW.x+DW.w/2, DW.y+DW.h*0.8+2);
+  ctx.font='500 7px Courier New,monospace'; ctx.fillStyle='rgba(50,120,145,0.6)';
+  ctx.fillText('[CAM]', DW.x+DW.w/2, DW.y+DW.h+14);
+
+  ctx.font='700 8px Courier New,monospace'; ctx.fillStyle='#3a7a95'; ctx.textAlign='center';
+  ctx.fillText('OUTLET', DW.x+DW.w/2, DW.y-10);
+}
+
+// ══════════════════════════════════════════════════
+// DRAW: ANNOTATIONS
+// ══════════════════════════════════════════════════
+function drawAnnotations() {
+  const isR = mode==='r';
+  const midX = (SX_L + SX_R) / 2;
+
+  // Mode banner
+  rr(W/2-245,CHIP.y+5,490,17,5, isR?'rgba(210,35,35,0.88)':'rgba(185,148,8,0.88)', null);
+  ctx.font='700 8px Courier New,monospace'; ctx.fillStyle='#fff'; ctx.textAlign='center';
+  ctx.fillText(isR
+    ?'! RESISTANT  --  beta-lactamase present  --  amoxicillin FAILS'
+    :'/ SENSITIVE  --  no beta-lactamase  --  amoxicillin WORKS',
+    W/2, CHIP.y+16);
+
+  // Reaction label (middle lane)
+  ctx.font='500 7.5px Courier New,monospace';
+  ctx.fillStyle = isR?'rgba(190,50,30,0.75)':'rgba(160,138,12,0.75)';
+  ctx.textAlign='center';
+  ctx.fillText(isR
+    ?'beta-lactamase cleaves nitrocefin  \u2192  droplets: YELLOW \u2192 RED'
+    :'no beta-lactamase  \u2192  nitrocefin intact: stays YELLOW',
+    midX, LANE_Y[2]);
+
+  // Flow arrow
+  ctx.font='500 7px Courier New,monospace'; ctx.fillStyle='rgba(50,120,145,0.6)'; ctx.textAlign='left';
+  ctx.fillText('flow \u25b6', SX_L+8, SER_TOP-13);
+
+  // Serpentine label
+  ctx.font='400 7px Courier New,monospace'; ctx.fillStyle='rgba(50,120,145,0.45)'; ctx.textAlign='center';
+  ctx.fillText('\u25c0\u2014 SERPENTINE REACTION CHANNEL  ( 3\u20135 min incubation ) \u2014\u25b6', midX, SER_BOT+18);
+
+  // INLET label
+  ctx.font='700 8px Courier New,monospace'; ctx.fillStyle='#3a7a95'; ctx.textAlign='center';
+  ctx.fillText('INLETS', TJ_LEFT_X - 40, CHIP.y+30);
+
+  // Bottom spec
+  ctx.font='400 7.5px Courier New,monospace'; ctx.fillStyle='rgba(40,100,120,0.45)'; ctx.textAlign='center';
+  ctx.fillText('channel ~200\u00b5m  |  droplet ~12\u00b5m  |  ~1pL/droplet  |  result 3\u20135 min', W/2, H-6);
+}
+
+// ══════════════════════════════════════════════════
+// MAIN LOOP
+// ══════════════════════════════════════════════════
+function frame() {
+  ctx.clearRect(0,0,W,H);
+  drawChipBody();
+  drawChannels();
+  drawPorts();
+  drawDroplets();
+  drawTJPulse();
+  drawDetection();
+  drawAnnotations();
+  tick++;
+  requestAnimationFrame(frame);
+}
+
+// ══════════════════════════════════════════════════
+// UI
+// ══════════════════════════════════════════════════
+function setMode(m) {
+  mode = m;
+  document.getElementById('br').classList.toggle('on',m==='r');
+  document.getElementById('bs').classList.toggle('on',m==='s');
+  const pill=document.getElementById('pill'), rtxt=document.getElementById('rtxt');
+  if (m==='r') {
+    pill.style.cssText='background:#1a0505;color:#e83030;border:1px solid #e83030;display:inline-block;margin-top:6px;padding:3px 10px;border-radius:20px;font-size:0.68rem;font-weight:700;';
+    pill.innerHTML='&#9888; RESISTANT \u2014 use Metronidazole';
+    rtxt.innerHTML='Beta-lactamase detected.<br>Droplets turn <strong style="color:#e83030">RED</strong>.';
+  } else {
+    pill.style.cssText='background:#1a1200;color:#e8b010;border:1px solid #e8b010;display:inline-block;margin-top:6px;padding:3px 10px;border-radius:20px;font-size:0.68rem;font-weight:700;';
+    pill.innerHTML='&#10003; SENSITIVE \u2014 Amoxicillin is safe';
+    rtxt.innerHTML='No beta-lactamase found.<br>Droplets stay <strong style="color:#f5c418">YELLOW</strong>.';
+  }
+}
+
+frame();
+</script>
+</body>
+</html>
